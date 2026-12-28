@@ -42,6 +42,7 @@ import 'package:todo_app/core/utils/app_logger.dart';
 import 'package:todo_app/core/widget/widget_init.dart';
 import 'package:todo_app/core/services/widget_method_channel.dart';
 import 'package:todo_app/core/services/deep_link_service.dart';
+import 'package:todo_app/presentation/providers/google_calendar_provider.dart';
 
 /// Background notification handler for when app is terminated or in background.
 ///
@@ -315,6 +316,8 @@ class _MyAppState extends ConsumerState<MyApp> {
   @override
   void initState() {
     super.initState();
+    // 설정 화면을 열기 전에도 캘린더 이벤트 삭제가 동작하도록 시작할 때 연결을 복원한다.
+    ref.read(googleCalendarProvider);
     // 위젯 MethodChannel 리스너 설정 (위젯 버튼 클릭 처리)
     WidgetsBinding.instance.addPostFrameCallback((_) {
       Future.delayed(const Duration(milliseconds: 500), () {
@@ -367,8 +370,10 @@ class _MyAppState extends ConsumerState<MyApp> {
       // Trigger only on transition to authenticated
       if (next == true && prev != true) {
         _onUserAuthenticated(ref);
+        ref.read(googleCalendarProvider.notifier).onUserChanged();
       } else if (next == false && prev == true) {
         _onUserLoggedOut();
+        ref.read(googleCalendarProvider.notifier).onUserChanged();
       }
     });
 

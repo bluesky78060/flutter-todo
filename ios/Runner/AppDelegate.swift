@@ -4,16 +4,16 @@ import WidgetKit
 import workmanager_apple
 
 @main
-@objc class AppDelegate: FlutterAppDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var deepLinkChannel: FlutterMethodChannel?
   private var widgetChannel: FlutterMethodChannel?
+  // 꺼진 상태에서 링크로 열리면 Dart 가 아직 없어 push 가 버려진다. Dart 가 가져갈 때까지 둔다.
+  var pendingDeepLink: String?
 
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    GeneratedPluginRegistrant.register(with: self)
-
     // DTA-4-5: 백그라운드 아이솔레이트는 새 FlutterEngine에서 뜨므로 플러그인이
     // 하나도 등록돼 있지 않다. workmanager_apple의 BackgroundWorker가 엔진 기동 직후
     // flutterPluginRegistrantCallback을 부르는데, 그 값은 이 호출로만 채워지고
@@ -39,24 +39,37 @@ import workmanager_apple
       frequency: NSNumber(value: 15 * 60)  // = GeofenceWorkManagerService.startMonitoring 기본 intervalMinutes
     )
 
-    if let controller = window?.rootViewController as? FlutterViewController {
-      // Setup deep link channel for OAuth callbacks
-      deepLinkChannel = FlutterMethodChannel(
-        name: "kr.bluesky.dodo/deeplink",
-        binaryMessenger: controller.binaryMessenger
-      )
+    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
 
-      // Setup widget channel for WidgetKit refresh
-      widgetChannel = FlutterMethodChannel(
-        name: "kr.bluesky.dodo/widget",
-        binaryMessenger: controller.binaryMessenger
-      )
-      widgetChannel?.setMethodCallHandler { [weak self] (call, result) in
-        self?.handleWidgetMethodCall(call, result: result)
+  // UIScene 에서는 didFinishLaunching 시점에 window 가 없다. 플러그인 등록과 채널 생성은 여기서 한다.
+  func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
+    GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    let messenger = engineBridge.applicationRegistrar.messenger()
+
+    // Setup deep link channel for OAuth callbacks
+    deepLinkChannel = FlutterMethodChannel(
+      name: "kr.bluesky.dodo/deeplink",
+      binaryMessenger: messenger
+    )
+
+    deepLinkChannel?.setMethodCallHandler { [weak self] (call, result) in
+      guard call.method == "getInitialLink" else {
+        result(FlutterMethodNotImplemented)
+        return
       }
+      result(self?.pendingDeepLink)
+      self?.pendingDeepLink = nil
     }
 
-    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+    // Setup widget channel for WidgetKit refresh
+    widgetChannel = FlutterMethodChannel(
+      name: "kr.bluesky.dodo/widget",
+      binaryMessenger: messenger
+    )
+    widgetChannel?.setMethodCallHandler { [weak self] (call, result) in
+      self?.handleWidgetMethodCall(call, result: result)
+    }
   }
 
   // Handle widget-related method calls from Flutter
@@ -91,46 +104,52 @@ import workmanager_apple
     }
   }
 
-  // Handle URL Scheme deep links (OAuth callback)
-  override func application(
-    _ app: UIApplication,
-    open url: URL,
-    options: [UIApplication.OpenURLOptionsKey: Any] = [:]
-  ) -> Bool {
-    print("📱 AppDelegate: Received URL: \(url.absoluteString)")
-
+  // URL Scheme deep links (OAuth callback). SceneDelegate 가 부른다.
+  func forwardDeepLink(_ url: URL) {
     // Flutter 딥링크 채널로는 **앱 자신의 스킴만** 넘긴다.
-    //
-    // Info.plist 에는 두 스킴이 등록되어 있다:
-    //   kr.bluesky.dodo                        — Supabase OAuth 콜백
-    //   com.googleusercontent.apps.<client-id> — Google Sign-In 콜백
-    //
-    // Dart 쪽 DeepLinkService 는 URL 에 code 파라미터만 있으면 무조건
-    // Supabase 의 getSessionFromUrl 을 호출한다. Google 콜백도 code 를
-    // 달고 오므로, 거르지 않으면 Supabase 가 Google 의 인증 코드를
-    // 삼키려 들어 진행 중인 로그인이 틀어진다.
-    //
-    // Google 콜백은 Flutter 가 아니라 google_sign_in 플러그인이 처리한다.
-    // 아래 super 호출이 등록된 플러그인들에게 URL 을 전달하므로,
-    // 여기서 거르는 것이 그 경로를 막지 않는다.
+    // Google 콜백(com.googleusercontent.apps.*)도 code 를 달고 와서, 거르지 않으면
+    // DeepLinkService 가 Supabase 세션 교환에 써 버린다. 그쪽은 google_sign_in 이 처리한다.
     if url.scheme == "kr.bluesky.dodo" {
       deepLinkChannel?.invokeMethod("onDeepLink", arguments: url.absoluteString)
     }
-
-    return super.application(app, open: url, options: options)
   }
 
-  // Handle Universal Links
-  override func application(
-    _ application: UIApplication,
-    continue userActivity: NSUserActivity,
-    restorationHandler: @escaping ([UIUserActivityRestoring]?) -> Void
-  ) -> Bool {
+  // Universal Links
+  func forwardUniversalLink(_ userActivity: NSUserActivity) {
     if userActivity.activityType == NSUserActivityTypeBrowsingWeb,
        let url = userActivity.webpageURL {
-      print("📱 AppDelegate: Received Universal Link: \(url.absoluteString)")
       deepLinkChannel?.invokeMethod("onDeepLink", arguments: url.absoluteString)
     }
-    return super.application(application, continue: userActivity, restorationHandler: restorationHandler)
+  }
+}
+
+// super 호출이 플러그인들에게 이벤트를 넘긴다. 빼면 google_sign_in(캘린더) 콜백이 끊긴다.
+class SceneDelegate: FlutterSceneDelegate {
+  private var appDelegate: AppDelegate? { UIApplication.shared.delegate as? AppDelegate }
+
+  // 앱이 꺼진 상태에서 링크로 열리면 openURLContexts 가 아니라 여기로 온다.
+  override func scene(
+    _ scene: UIScene,
+    willConnectTo session: UISceneSession,
+    options connectionOptions: UIScene.ConnectionOptions
+  ) {
+    super.scene(scene, willConnectTo: session, options: connectionOptions)
+    if let url = connectionOptions.urlContexts.first(where: { $0.url.scheme == "kr.bluesky.dodo" })?.url {
+      appDelegate?.pendingDeepLink = url.absoluteString
+    } else if let url = connectionOptions.userActivities.first(where: {
+      $0.activityType == NSUserActivityTypeBrowsingWeb
+    })?.webpageURL {
+      appDelegate?.pendingDeepLink = url.absoluteString
+    }
+  }
+
+  override func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+    URLContexts.forEach { appDelegate?.forwardDeepLink($0.url) }
+    super.scene(scene, openURLContexts: URLContexts)
+  }
+
+  override func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+    appDelegate?.forwardUniversalLink(userActivity)
+    super.scene(scene, continue: userActivity)
   }
 }
