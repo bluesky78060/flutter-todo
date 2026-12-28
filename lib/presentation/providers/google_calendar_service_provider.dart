@@ -9,8 +9,14 @@
 library;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:todo_app/core/services/google_calendar_service.dart';
 
 final googleCalendarServiceProvider = Provider<GoogleCalendarService>((ref) {
   return GoogleCalendarService();
 });
+
+/// 캘린더 연결의 주인으로 기록할 앱 사용자 ID.
+/// 값이 아니라 함수다. 값을 돌려주면 처음 읽은 ID 가 캐시돼 계정이 바뀌어도 그대로다.
+final calendarOwnerIdProvider = Provider<String? Function()>(
+    (ref) => () => Supabase.instance.client.auth.currentUser?.id);

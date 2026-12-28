@@ -39,9 +39,15 @@ class GoogleCalendarState {
   }
 }
 
+/// 캘린더를 연결한 앱 사용자 ID. 이 값이 지금 사용자와 같을 때만 복원한다.
+const calendarOwnerKey = 'google_calendar_owner';
+
 /// Google Calendar 상태 Notifier
 class GoogleCalendarNotifier extends Notifier<GoogleCalendarState> {
   late final GoogleCalendarService _service;
+
+  /// 연결·해제·사용자 전환마다 올린다. 그 전에 시작한 복원 결과는 버린다.
+  int _generation = 0;
 
   @override
   GoogleCalendarState build() {
@@ -50,22 +56,54 @@ class GoogleCalendarNotifier extends Notifier<GoogleCalendarState> {
     return const GoogleCalendarState();
   }
 
+  /// 앱 로그인·로그아웃 때 부른다. 이전 사용자의 연결을 끊고 새 사용자 것을 되살린다.
+  Future<void> onUserChanged() async {
+    _generation++;
+    _service.detach();
+    state = const GoogleCalendarState();
+    await _checkInitialConnection();
+  }
+
   Future<void> _checkInitialConnection() async {
-    if (_service.isConnected) {
-      state = state.copyWith(
-        isConnected: true,
-        email: _service.currentUserEmail,
-      );
+    final generation = _generation;
+    // 연결 상태는 메모리에만 있어 앱을 다시 켜면 사라진다. 저장된 로그인으로 되살린다.
+    // Android 는 signOut 뒤에도 조용한 로그인이 될 수 있어, 직접 연결한 기록이 있어야 한다.
+    try {
+      final owner =
+          ref.read(sharedPreferencesProvider).getString(calendarOwnerKey);
+      if (owner == null || owner != ref.read(calendarOwnerIdProvider)()) return;
+    } catch (e) {
+      debugPrint('📅 GoogleCalendar: 연결 기록 확인 실패 - $e');
+      return;
     }
+
+    final restored = await _service.restore();
+    if (!ref.mounted || !restored) return;
+    if (generation != _generation) {
+      if (!state.isConnected) _service.detach();
+      return;
+    }
+    state = state.copyWith(
+      isConnected: true,
+      email: _service.currentUserEmail,
+    );
   }
 
   /// Google Calendar에 연결
   Future<bool> connect() async {
+    _generation++;
     state = state.copyWith(isLoading: true, error: null);
 
     try {
+      // 다른 앱 사용자가 연결했던 Google 계정이 조용히 붙지 않게 먼저 로그아웃한다.
+      final owner = _storedOwner();
+      if (owner != null && owner != ref.read(calendarOwnerIdProvider)()) {
+        await _service.disconnect();
+      }
       final success = await _service.connect();
       if (success) {
+        final userId = ref.read(calendarOwnerIdProvider)();
+        if (userId != null) await _rememberOwner(userId);
         state = state.copyWith(
           isConnected: true,
           isLoading: false,
@@ -92,9 +130,33 @@ class GoogleCalendarNotifier extends Notifier<GoogleCalendarState> {
 
   /// 연결 해제
   Future<void> disconnect() async {
+    _generation++;
     state = state.copyWith(isLoading: true);
+    await _rememberOwner(null);
     await _service.disconnect();
     state = const GoogleCalendarState();
+  }
+
+  String? _storedOwner() {
+    try {
+      return ref.read(sharedPreferencesProvider).getString(calendarOwnerKey);
+    } catch (e) {
+      debugPrint('📅 GoogleCalendar: 연결 기록 확인 실패 - $e');
+      return null;
+    }
+  }
+
+  Future<void> _rememberOwner(String? userId) async {
+    try {
+      final prefs = ref.read(sharedPreferencesProvider);
+      if (userId == null) {
+        await prefs.remove(calendarOwnerKey);
+      } else {
+        await prefs.setString(calendarOwnerKey, userId);
+      }
+    } catch (e) {
+      debugPrint('📅 GoogleCalendar: 연결 기록 저장 실패 - $e');
+    }
   }
 
   /// 이벤트 가져오기

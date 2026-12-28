@@ -80,40 +80,67 @@ class GoogleCalendarService {
         debugPrint('📅 GoogleCalendar: 스코프 요청 건너뜀 - $e');
       }
 
-      // API 클라이언트 생성
-      final httpClient = await _googleSignIn.authenticatedClient();
-      if (httpClient == null) {
-        debugPrint('📅 GoogleCalendar: HTTP 클라이언트 생성 실패');
-        return false;
-      }
-
-      final api = gcal.CalendarApi(httpClient);
-
-      // 권한이 실제로 있는지 가장 싼 호출로 확인한다.
-      //
-      // google_sign_in 의 canAccessScopes 는 쓸 수 없다 — 웹에만 구현되어
-      // 있고 Android/iOS 에서는 플랫폼 인터페이스 기본 구현이
-      // UnimplementedError 를 던진다. 불린을 믿는 대신 응답을 근거로 삼는다.
-      try {
-        await api.calendarList.list(maxResults: 1, $fields: 'items/id');
-      } catch (e) {
-        if (isInsufficientScope(e)) {
-          debugPrint('📅 GoogleCalendar: 캘린더 권한이 부여되지 않았습니다 - $e');
-          _isConnected = false;
-          return false;
-        }
-        rethrow; // 네트워크 등 다른 실패는 아래 catch 가 처리한다
-      }
-
-      _calendarApi = api;
-      _isConnected = true;
-      debugPrint('📅 GoogleCalendar: 연결 성공 - ${account.email}');
-      return true;
+      return await _attach(account);
     } catch (e) {
       debugPrint('📅 GoogleCalendar: 연결 실패 - $e');
       _isConnected = false;
       return false;
     }
+  }
+
+  /// 저장된 로그인을 화면 없이 되살린다. 앱 시작 때 부른다.
+  ///
+  /// 로그인 창을 띄울 수 있는 [signIn]·requestScopes 는 부르지 않는다.
+  Future<bool> restore() async {
+    // 웹은 시작하자마자 Google 팝업이 뜰 수 있어 제외한다.
+    if (kIsWeb) return false;
+    try {
+      final account = await _googleSignIn.signInSilently();
+      if (account == null) return false;
+      return await _attach(account);
+    } catch (e) {
+      debugPrint('📅 GoogleCalendar: 연결 복원 실패 - $e');
+      return false;
+    }
+  }
+
+  /// 로그인된 계정으로 API 를 만들고 캘린더 권한을 확인한다.
+  Future<bool> _attach(GoogleSignInAccount account) async {
+    // API 클라이언트 생성
+    final httpClient = await _googleSignIn.authenticatedClient();
+    if (httpClient == null) {
+      debugPrint('📅 GoogleCalendar: HTTP 클라이언트 생성 실패');
+      return false;
+    }
+
+    final api = gcal.CalendarApi(httpClient);
+
+    // 권한이 실제로 있는지 가장 싼 호출로 확인한다.
+    //
+    // google_sign_in 의 canAccessScopes 는 쓸 수 없다 — 웹에만 구현되어
+    // 있고 Android/iOS 에서는 플랫폼 인터페이스 기본 구현이
+    // UnimplementedError 를 던진다. 불린을 믿는 대신 응답을 근거로 삼는다.
+    try {
+      await api.calendarList.list(maxResults: 1, $fields: 'items/id');
+    } catch (e) {
+      if (isInsufficientScope(e)) {
+        debugPrint('📅 GoogleCalendar: 캘린더 권한이 부여되지 않았습니다 - $e');
+        _isConnected = false;
+        return false;
+      }
+      rethrow; // 네트워크 등 다른 실패는 아래 catch 가 처리한다
+    }
+
+    _calendarApi = api;
+    _isConnected = true;
+    debugPrint('📅 GoogleCalendar: 연결 성공 - ${account.email}');
+    return true;
+  }
+
+  /// Google 로그인은 남기고 이 앱의 연결만 끊는다. 앱 사용자가 바뀔 때 쓴다.
+  void detach() {
+    _calendarApi = null;
+    _isConnected = false;
   }
 
   /// 연결 해제
