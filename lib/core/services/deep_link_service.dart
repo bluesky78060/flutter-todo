@@ -38,7 +38,18 @@ class DeepLinkService {
 
     _channel.setMethodCallHandler(_handleMethodCall);
     _isInitialized = true;
+    unawaited(_handleInitialLink());
     logger.d('🔗 DeepLinkService: Initialized for iOS');
+  }
+
+  /// 앱이 꺼진 상태에서 링크로 열린 경우, 네이티브가 보관한 URL 을 가져온다.
+  static Future<void> _handleInitialLink() async {
+    try {
+      final url = await _channel.invokeMethod<String>('getInitialLink');
+      if (url != null) await _handleDeepLink(url);
+    } catch (e) {
+      logger.w('🔗 DeepLinkService: getInitialLink failed: $e');
+    }
   }
 
   static Future<dynamic> _handleMethodCall(MethodCall call) async {

@@ -594,7 +594,9 @@ class WidgetService {
           ]);
         } else {
           todoFutures.addAll([
-            HomeWidget.saveWidgetData<String?>('todo_${i + 1}_text', null),
+            // iOS 의 home_widget 은 null 을 받으면 앱을 종료시킨다. Android 는 null 이어야 빈 슬롯으로 읽는다.
+            HomeWidget.saveWidgetData<String?>('todo_${i + 1}_text',
+                defaultTargetPlatform == TargetPlatform.iOS ? '' : null),
             HomeWidget.saveWidgetData<String>('todo_${i + 1}_description', ''),
             HomeWidget.saveWidgetData<String>('todo_${i + 1}_time', ''),
             HomeWidget.saveWidgetData<String>('todo_${i + 1}_id', ''),
